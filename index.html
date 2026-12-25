@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>출퇴근</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#172033;font:16px/1.6 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:460px;margin:0 auto;padding:28px 16px calc(40px + env(safe-area-inset-bottom))}
+.store{margin:0;color:#56627a;font-size:15px}
+h1{font-size:25px;line-height:1.35;margin:2px 0 18px}
+.card{background:#fff;border:1px solid #dfe4ee;border-radius:14px;padding:18px 16px}
+label{display:block;font-weight:600;font-size:15px;margin-bottom:14px}
+input{display:block;width:100%;min-height:50px;margin-top:6px;border:1px solid #b9c2d3;border-radius:10px;padding:10px 12px;font:inherit;font-weight:400;font-size:17px;background:#fff;color:inherit}
+input:focus{outline:3px solid #b9ccff;border-color:#2457d6}
+button{width:100%;min-height:54px;border:0;border-radius:12px;background:#2457d6;color:#fff;font-family:inherit;font-size:17px;font-weight:700;cursor:pointer}
+button.big{min-height:84px;font-size:22px}
+button.out{background:#172b4d}
+button.sub{background:#fff;color:#2457d6;border:1px solid #b9c2d3;margin-top:10px}
+button:disabled{opacity:.55}
+button:focus-visible{outline:3px solid #9db8ff;outline-offset:2px}
+p{margin:0 0 14px}
+.small{font-size:14px;color:#56627a;margin:14px 0 0}
+.msg{border-radius:12px;padding:12px 14px;margin:14px 0 0;background:#eef2f9}
+.msg.err{background:#fdeceb;color:#a3231a}
+.msg.ok{background:#e4f5ec;color:#0c5f3f;font-weight:600}
+.warn{background:#fff4e0;color:#7a4600;border-radius:12px;padding:12px 14px;margin:0 0 14px;font-size:15px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<p class="store" id="store"></p>
+<h1 id="title">확인하고 있어요</h1>
+<div id="view"></div>
+<div id="msg" class="msg" role="status" aria-live="polite" hidden></div>
+</main>
+<script>
+const SERVER_URL = 'https://script.google.com/macros/s/AKfycbyJRbuRzFzXEoUJSZMSRhMUkvNhm7K_OQkAssHg8NQLblRN4UyNFh7kpcmG3mw9otITuw/exec';
+const KEY = 'tmi_staff_device';
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.hash.slice(1));
+const storeId = params.get('s') || '', qr = params.get('q') || '';
+let timer = null, busy = false;
+
+function msg(text, kind) { $('msg').hidden = !text; $('msg').textContent = text || ''; $('msg').className = 'msg' + (kind ? ' ' + kind : ''); }
+function screen(title, html) { $('title').textContent = title; $('view').innerHTML = html; }
+function savedToken() { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } }
+function makeToken() {
+  const a = new Uint8Array(32); crypto.getRandomValues(a);
+  const t = Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+  try { localStorage.setItem(KEY, t); } catch (e) { return ''; }
+  return savedToken() === t ? t : '';
+}
+function inApp() { const u = navigator.userAgent; return /KAKAOTALK/i.test(u) ? '카카오톡' : /NAVER\(/i.test(u) ? '네이버 앱' : /Instagram/i.test(u) ? '인스타그램' : ''; }
+
+function deviceName() {
+  const u = navigator.userAgent, phone = /iPhone/i.test(u) ? '아이폰' : /Android/i.test(u) ? '안드로이드' : '기타 기기';
+  return phone + ' · ' + (inApp() || (/SamsungBrowser/i.test(u) ? '삼성 인터넷' : /CriOS|Chrome/i.test(u) ? '크롬' : /Safari/i.test(u) ? 'Safari' : '기타 브라우저'));
+}
+
+async function call(action, data) {
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 30000);
+  let d;
+  try {
+    const r = await fetch(SERVER_URL, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action, storeId, qr, deviceToken: savedToken() }, data)), signal: ctl.signal });
+    d = await r.json();
+  } catch (e) { const x = new Error('서버와 연결하지 못했어요. 인터넷 연결을 확인해 주세요.'); x.network = true; throw x; }
+  finally { clearTimeout(to); }
+  if (!d.ok) throw new Error(d.error || '처리하지 못했어요. 다시 시도해 주세요.');
+  return d;
+}
+
+async function load(keepMsg) {
+  clearTimeout(timer);
+  if (!keepMsg) msg('');
+  try { render(await call('context')); }
+  catch (e) { screen('확인하지 못했어요', '<button id="retry">다시 시도</button>'); $('retry').onclick = () => { screen('확인하고 있어요', ''); load(); }; msg(e.message, 'err'); }
+}
+
+function render(c) {
+  $('store').textContent = c.storeName || '';
+  if (c.state === 'active') return renderClock(c);
+  if (c.state === 'pending') return renderPending();
+  renderForm();
+  if (c.state === 'rejected') msg('지난 등록 요청이 승인되지 않았어요. 내용을 확인하고 다시 요청해 주세요.', 'err');
+}
+
+function renderForm() {
+  const app = inApp();
+  screen('휴대폰 등록', (app ? '<div class="warn">지금 ' + app + ' 안에서 열렸어요. 휴대폰 기본 카메라로 매장 QR을 찍어 등록해 주세요. 여기서 등록하면 나중에 다시 등록해야 할 수 있어요.</div>' : '') +
+    '<form class="card" id="form"><label>이름<input id="name" autocomplete="name" maxlength="40" required></label>' +
+    '<label>휴대폰 번호<input id="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="010-1234-5678" required></label>' +
+    '<label>비밀번호 숫자 6자리<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label>' +
+    '<label>비밀번호 한 번 더<input id="pin2" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required></label>' +
+    '<button id="send">등록 요청</button>' +
+    '<p class="small">처음이면 비밀번호를 새로 정해 주세요. 휴대폰을 바꿨다면 전에 정한 6자리를 넣어 주세요.</p>' +
+    '<p class="small">이름, 휴대폰 번호, 출퇴근할 때의 위치는 출퇴근 확인에만 사용해요.</p></form>');
+  $('form').onsubmit = async ev => {
+    ev.preventDefault(); if (busy) return;
+    const pin = $('pin').value;
+    if (!/^\d{6}$/.test(pin)) return msg('비밀번호는 숫자 6자리로 넣어 주세요.', 'err');
+    if (pin !== $('pin2').value) return msg('두 비밀번호가 서로 달라요.', 'err');
+    if (!savedToken() && !makeToken()) return msg('이 브라우저에는 등록 정보를 저장할 수 없어요. 개인정보 보호 모드를 끄거나 기본 브라우저로 열어 주세요.', 'err');
+    busy = true; $('send').disabled = true; $('send').textContent = '요청하는 중'; msg('');
+    try { render(await call('register', { name: $('name').value, phone: $('phone').value, pin, device: deviceName() })); }
+    catch (e) { msg(e.message, 'err'); if ($('send')) { $('send').disabled = false; $('send').textContent = '등록 요청'; } }
+    busy = false;
+  };
+}
+
+function renderPending() {
+  screen('승인을 기다리고 있어요', '<div class="card"><p>등록 요청을 보냈어요. 관리자가 승인하면 출퇴근을 찍을 수 있어요.</p><button id="again">승인됐는지 확인</button></div>');
+  $('again').onclick = () => load();
+  timer = setTimeout(() => { if (document.visibilityState === 'visible') load(true); else renderPending(); }, 20000);
+}
+
+function renderClock(c) {
+  const done = c.action === 'done', out = c.action === 'clockOut';
+  screen(c.employeeName + '님', '<div class="card"><p><b id="state"></b><br>' + c.workDate + '</p>' +
+    (done ? '' : '<button class="big' + (out ? ' out' : '') + '" id="go">' + (out ? '퇴근하기' : '출근하기') + '</button><p class="small">누르면 매장에 있는지 위치를 확인해요. 위치 권한을 물으면 허용해 주세요.</p>') + '</div>');
+  $('state').textContent = done ? '오늘 출퇴근을 모두 마쳤어요' : out ? '근무 중이에요' : '아직 출근 전이에요';
+  if (!done) $('go').onclick = () => clock(c.action);
+}
+
+// 정확도가 좋아질 때까지 최대 12초 동안 위치를 받아 가장 정확한 값을 씁니다.
+function locate() {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error('이 브라우저에서는 위치를 확인할 수 없어요. 기본 브라우저로 열어 주세요.'));
+    let best = null, id = null, ended = false;
+    const end = err => { if (ended) return; ended = true; clearTimeout(t); navigator.geolocation.clearWatch(id); best ? ok(best) : no(err); };
+    const t = setTimeout(() => end(new Error('위치를 찾지 못했어요. 창가나 입구 쪽에서 다시 시도해 주세요.')), 12000);
+    id = navigator.geolocation.watchPosition(p => { if (!best || p.coords.accuracy < best.accuracy) best = p.coords; if (best.accuracy <= 25) end(); },
+      e => { if (e.code === 1) { best = null; end(new Error('위치 권한이 꺼져 있어요. 휴대폰 설정에서 이 브라우저의 위치를 허용해 주세요.')); } }, { enableHighAccuracy: true, maximumAge: 0, timeout: 12000 });
+  });
+}
+
+async function clock(expect) {
+  if (busy) return;
+  if (expect === 'clockOut' && !confirm('퇴근을 기록할까요?')) return;
+  busy = true; const b = $('go'); b.disabled = true; b.textContent = '위치 확인 중'; msg('');
+  try {
+    const p = await locate(); b.textContent = '기록하는 중';
+    const r = await call('clock', { expect, latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy });
+    msg(r.message + ' (' + String(r.recordedAt).slice(11, 16) + ')', 'ok');
+    if (r.context) render(r.context); else await load(true);
+  } catch (e) {
+    if (e.network) { await load(); msg('연결이 끊겨서 결과를 받지 못했어요. 위 상태를 보고, 바뀌지 않았으면 다시 눌러 주세요.', 'err'); }
+    else { msg(e.message, 'err'); if ($('go')) { $('go').disabled = false; $('go').textContent = expect === 'clockOut' ? '퇴근하기' : '출근하기'; } }
+  }
+  busy = false;
+}
+
+if (!storeId || !qr) screen('매장 QR을 찍어 주세요', '<div class="card">매장에 붙어 있는 QR을 휴대폰 기본 카메라로 찍으면 출퇴근 화면이 열려요.</div>');
+else load();
+</script>
+</body>
+</html>
